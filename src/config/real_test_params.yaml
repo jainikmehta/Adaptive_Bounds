@@ -1,0 +1,172 @@
+state_estimator:
+  ros__parameters:
+    rigid_bodies_topic: "/rigid_bodies"
+
+    # --- Calibrated arena (synced from arena_calibration.json) ---
+    arena_origin_2d: [-1.1339, -1.6861]
+    arena_origin_3d: [-1.1339, 0.1742, -1.6861]
+    arena_width_m: 2.1913
+    arena_height_m: 3.3611
+    arena_yaw_rad: -0.003159
+    arena_x_axis: [0.9999950, -0.0031592]
+    arena_y_axis: [0.0031592, 0.9999950]
+
+    robot_body_names: ["tb24", "tb25", "tb26"]
+    agent_name: "tb26"
+    dynamic_obstacle_names: ["tb25", "tb24"]
+    static_obstacle_names: ["box1", "box2"]
+
+    planar_x_axis: "x"
+    planar_y_axis: "y"
+    vertical_axis: "z"
+    invert_planar_x: false   # Negate OptiTrack X — matches calibration _to_rviz (rx=-x)
+    invert_planar_y: false    # Keep OptiTrack Z as-is — matches calibration _to_rviz (ry=+z)
+
+    publish_rate_hz: 20.0
+    max_pose_age_sec: 1.5
+    debug_log_every_n: 50
+
+    heading_front_marker_json: "{\"tb24\":\"tb24_f1\",\"tb25\":\"tb25_f1\",\"tb26\":\"tb26_f1\"}"
+    heading_rear_markers_json: "{\"tb24\":[\"tb24_r1\",\"tb24_r2\"],\"tb25\":[\"tb25_r1\",\"tb25_r2\"],\"tb26\":[\"tb26_r1\",\"tb26_r2\"]}"
+
+obstacle_manager:
+  ros__parameters:
+    rigid_bodies_topic: "/rigid_bodies"
+    planar_x_axis: "x"
+    planar_y_axis: "y"
+    vertical_axis: "z"
+    invert_planar_x: false   # Match state_estimator
+    invert_planar_y: false    # Match state_estimator
+    
+    pred_method: "LSTM_ENSEMBLE"
+
+    static_obstacle_names: ["box1", "box2"]
+    dynamic_obstacle_names: ["tb25", "tb24"]
+
+    agent_radius_m: 0.17
+    dynamic_radius_buffer_m: 0.0
+    static_radius_buffer_m: 0.0
+    dynamic_radius_override_m: 0.17
+    static_radius_override_m: 0.0
+
+    publish_rate_hz: 20.0
+    max_pose_age_sec: 1.5
+
+    heading_front_marker_json: "{\"tb24\":\"tb24_f1\",\"tb25\":\"tb25_f1\",\"tb26\":\"tb26_f1\"}"
+    heading_rear_markers_json: "{\"tb24\":[\"tb24_r1\",\"tb24_r2\"],\"tb25\":[\"tb25_r1\",\"tb25_r2\"],\"tb26\":[\"tb26_r1\",\"tb26_r2\"]}"
+
+goal_server:
+  ros__parameters:
+    goal_input_topic: "/goal_pose"
+    goal_output_topic: "/episode/goal"
+
+episode_manager:
+  ros__parameters:
+    goal_topic: "/episode/goal"
+    arena_info_topic: "/arena/info"
+    static_obstacles_topic: "/arena/static_obstacles"
+    dynamic_obstacles_topic: "/arena/dynamic_obstacles"
+
+    agent_name: "tb26"
+    dynamic_obstacle_names: ["tb25", "tb24"]
+    goal_tolerance_m: 0.10
+    episode_timeout_sec: 120.0
+    log_dir: "/home/jainik/Documents/adaptive_bounds/logs"
+    collision_extra_margin_m: 0.00
+    use_stamped_cmd_vel: False
+    pre_episode_motion_check: true
+    motion_check_require_cmd_subscriber: true
+    motion_check_angular_vel_radps: 0.85
+    motion_check_duration_sec: 2.0
+    motion_check_settle_sec: 0.25
+    motion_check_min_yaw_delta_rad: 0.70
+    motion_check_min_xy_delta_m: 0.025
+    motion_check_failure_grace_sec: 10.0
+    motion_check_retry_on_fail: true
+    motion_check_retry_angular_vel_radps: 1.10
+    motion_check_retry_linear_vel_mps: 0.02
+    motion_check_retry_duration_sec: 2.5
+    motion_check_warn_only_on_fail: false
+    start_separation_if_unsafe: true
+    start_separation_extra_margin_m: 0.08
+    start_separation_timeout_sec: 30.0
+    start_separation_linear_vel_mps: 0.06
+    start_separation_angular_vel_radps: 0.70
+    start_separation_turn_gain: 1.8
+    start_separation_align_tolerance_rad: 0.35
+    start_separation_debug_period_sec: 1.0
+    dynamic_collision_radius_m: 0.18
+    stop_all_robots_on_episode_end: true
+    move_dynamic_obstacles_during_episode: true
+    dynamic_obstacle_linear_vel_mps: 0.08
+    dynamic_obstacle_angular_vel_radps: 0.50
+    dynamic_obstacle_wall_margin_m: 0.35
+    dynamic_obstacle_collision_margin_m: 0.08
+    dynamic_obstacle_retarget_interval_sec: 3.0
+    dynamic_obstacle_turn_gain: 1.6
+    dynamic_obstacle_align_tolerance_rad: 0.35
+    dynamic_obstacle_debug_period_sec: 5.0
+
+adaptive_sigma_runner:
+  ros__parameters:
+    arena_info_topic: "/arena/info"
+    static_obstacles_topic: "/arena/static_obstacles"
+    dynamic_obstacles_topic: "/arena/dynamic_obstacles"
+    goal_topic: "/episode/goal"
+    agent_pose_topic: "/arena/robot_pose/tb26"
+
+    cmd_vel_topic: "/tb26/cmd_vel"
+    control_rate_hz: 10.0
+
+    external_stack_path: "/home/jainik/Documents/adaptive_bounds/src/external/adaptive_sigma"
+
+    model_dir: "/home/jainik/Documents/adaptive_bounds/src/external/adaptive_sigma/rl_models"
+
+    pred_method: "LSTM_ENSEMBLE"
+
+    agent_name: "tb26"
+    dynamic_obstacle_names: ["tb25", "tb24"]
+
+    agent_radius_m: 0.17
+    nmpc_robot_radius_m: 0.17
+    dynamic_radius_m: 0.17
+    goal_radius_m: 0.20
+    safe_d_m: 0.03
+    max_dynamic_obstacle_vel_mps: 0.15
+    max_uncertainty_margin_m: 0.0
+    predictor_output_divisor: 6.0
+
+    min_linear_vel_mps: -0.15
+    max_linear_vel_mps: 0.15
+    max_angular_vel_radps: 1.2
+
+    planner_visibility_buffer_m: 0.0
+    path_resolution_m: 0.05
+    path_deviation_threshold_m: 0.25
+    static_recovery_threshold_m: 0.35
+    phantom_obstacle_threshold_m: 0.60
+    nmpc_q_path: 15.0
+    nmpc_q_terminal_path: 60.0
+    nmpc_q_proximity_dynamic: 2.0
+    nmpc_q_proximity_static: 1.0
+    nmpc_r_linear: 0.02
+    nmpc_r_angular: 0.02
+    nmpc_q_speed_target: 0.5
+    nmpc_target_linear_vel_mps: 0.08
+    command_governor_enabled: true
+    command_governor_turn_gain: 0.9
+    command_governor_reverse_turn_gain: 0.7
+    command_governor_reverse_angular_limit_radps: 0.45
+    command_governor_forward_angular_limit_radps: 0.85
+    command_governor_large_heading_error_rad: 1.10
+    command_governor_slow_heading_error_rad: 0.45
+    command_governor_slow_linear_vel_mps: 0.06
+    command_governor_progress_guard_enabled: true
+    arena_guard_margin_m: 0.04
+    arena_recovery_linear_vel_mps: 0.05
+
+    sigma_lower: 0.1
+    sigma_upper: 0.5
+    sigma_source: "lower_bound"
+    hold_zero_on_error: true
+    use_stamped_cmd_vel: False

@@ -1,0 +1,21 @@
+running develop
+running egg_info
+writing adaptive_sigma_real_test.egg-info/PKG-INFO
+writing dependency_links to adaptive_sigma_real_test.egg-info/dependency_links.txt
+writing entry points to adaptive_sigma_real_test.egg-info/entry_points.txt
+writing requirements to adaptive_sigma_real_test.egg-info/requires.txt
+writing top-level names to adaptive_sigma_real_test.egg-info/top_level.txt
+reading manifest file 'adaptive_sigma_real_test.egg-info/SOURCES.txt'
+writing manifest file 'adaptive_sigma_real_test.egg-info/SOURCES.txt'
+running build_ext
+Creating /home/jainik/Documents/adaptive_bounds/install/adaptive_sigma_real_test/lib/python3.10/site-packages/adaptive-sigma-real-test.egg-link (link to .)
+Installing adaptive_sigma_runner script to /home/jainik/Documents/adaptive_bounds/install/adaptive_sigma_real_test/lib/adaptive_sigma_real_test
+Installing episode_manager script to /home/jainik/Documents/adaptive_bounds/install/adaptive_sigma_real_test/lib/adaptive_sigma_real_test
+Installing goal_server script to /home/jainik/Documents/adaptive_bounds/install/adaptive_sigma_real_test/lib/adaptive_sigma_real_test
+Installing obstacle_manager script to /home/jainik/Documents/adaptive_bounds/install/adaptive_sigma_real_test/lib/adaptive_sigma_real_test
+Installing state_estimator script to /home/jainik/Documents/adaptive_bounds/install/adaptive_sigma_real_test/lib/adaptive_sigma_real_test
+Installing test_move script to /home/jainik/Documents/adaptive_bounds/install/adaptive_sigma_real_test/lib/adaptive_sigma_real_test
+
+Installed /home/jainik/Documents/adaptive_bounds/build/adaptive_sigma_real_test
+running symlink_data
+symbolically linking /home/jainik/Documents/adaptive_bounds/build/adaptive_sigma_real_test/launch/visualize_mocap.launch.py -> /home/jainik/Documents/adaptive_bounds/install/adaptive_sigma_real_test/share/adaptive_sigma_real_test/launch

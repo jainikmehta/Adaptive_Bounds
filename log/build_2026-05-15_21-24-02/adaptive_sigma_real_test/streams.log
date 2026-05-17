@@ -1,0 +1,23 @@
+[90.094s] Invoking command in '/home/jainik/Documents/adaptive_bounds/build/adaptive_sigma_real_test': PYTHONPATH=/home/jainik/Documents/adaptive_bounds/build/adaptive_sigma_real_test/prefix_override:/usr/lib/python3/dist-packages/colcon_core/task/python/colcon_distutils_commands:/home/jainik/Documents/adaptive_bounds/install/adaptive_sigma_real_test/lib/python3.10/site-packages:${PYTHONPATH} /usr/bin/python3 -W ignore:setup.py install is deprecated -W ignore:easy_install command is deprecated setup.py develop --editable --build-directory /home/jainik/Documents/adaptive_bounds/build/adaptive_sigma_real_test/build --no-deps symlink_data
+[90.254s] running develop
+[90.351s] running egg_info
+[90.351s] writing adaptive_sigma_real_test.egg-info/PKG-INFO
+[90.351s] writing dependency_links to adaptive_sigma_real_test.egg-info/dependency_links.txt
+[90.351s] writing entry points to adaptive_sigma_real_test.egg-info/entry_points.txt
+[90.351s] writing requirements to adaptive_sigma_real_test.egg-info/requires.txt
+[90.351s] writing top-level names to adaptive_sigma_real_test.egg-info/top_level.txt
+[90.352s] reading manifest file 'adaptive_sigma_real_test.egg-info/SOURCES.txt'
+[90.353s] writing manifest file 'adaptive_sigma_real_test.egg-info/SOURCES.txt'
+[90.354s] running build_ext
+[90.354s] Creating /home/jainik/Documents/adaptive_bounds/install/adaptive_sigma_real_test/lib/python3.10/site-packages/adaptive-sigma-real-test.egg-link (link to .)
+[90.355s] Installing adaptive_sigma_runner script to /home/jainik/Documents/adaptive_bounds/install/adaptive_sigma_real_test/lib/adaptive_sigma_real_test
+[90.356s] Installing episode_manager script to /home/jainik/Documents/adaptive_bounds/install/adaptive_sigma_real_test/lib/adaptive_sigma_real_test
+[90.356s] Installing goal_server script to /home/jainik/Documents/adaptive_bounds/install/adaptive_sigma_real_test/lib/adaptive_sigma_real_test
+[90.356s] Installing nmpc_viz script to /home/jainik/Documents/adaptive_bounds/install/adaptive_sigma_real_test/lib/adaptive_sigma_real_test
+[90.356s] Installing obstacle_manager script to /home/jainik/Documents/adaptive_bounds/install/adaptive_sigma_real_test/lib/adaptive_sigma_real_test
+[90.356s] Installing state_estimator script to /home/jainik/Documents/adaptive_bounds/install/adaptive_sigma_real_test/lib/adaptive_sigma_real_test
+[90.356s] Installing test_move script to /home/jainik/Documents/adaptive_bounds/install/adaptive_sigma_real_test/lib/adaptive_sigma_real_test
+[90.356s] 
+[90.356s] Installed /home/jainik/Documents/adaptive_bounds/build/adaptive_sigma_real_test
+[90.356s] running symlink_data
+[90.374s] Invoked command in '/home/jainik/Documents/adaptive_bounds/build/adaptive_sigma_real_test' returned '0': PYTHONPATH=/home/jainik/Documents/adaptive_bounds/build/adaptive_sigma_real_test/prefix_override:/usr/lib/python3/dist-packages/colcon_core/task/python/colcon_distutils_commands:/home/jainik/Documents/adaptive_bounds/install/adaptive_sigma_real_test/lib/python3.10/site-packages:${PYTHONPATH} /usr/bin/python3 -W ignore:setup.py install is deprecated -W ignore:easy_install command is deprecated setup.py develop --editable --build-directory /home/jainik/Documents/adaptive_bounds/build/adaptive_sigma_real_test/build --no-deps symlink_data

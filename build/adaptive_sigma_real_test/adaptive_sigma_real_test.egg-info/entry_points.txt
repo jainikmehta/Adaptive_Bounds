@@ -1,0 +1,9 @@
+[console_scripts]
+adaptive_sigma_runner = adaptive_sigma_real_test.nodes.adaptive_sigma_runner:main
+episode_manager = adaptive_sigma_real_test.nodes.episode_manager:main
+goal_server = adaptive_sigma_real_test.nodes.goal_server:main
+nmpc_viz = adaptive_sigma_real_test.nodes.nmpc_viz:main
+obstacle_manager = adaptive_sigma_real_test.nodes.obstacle_manager:main
+state_estimator = adaptive_sigma_real_test.nodes.state_estimator:main
+test_move = adaptive_sigma_real_test.scripts.test_move:main
+
