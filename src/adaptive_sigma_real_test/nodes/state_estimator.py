@@ -7,6 +7,7 @@ from typing import Dict, List, Optional, Tuple
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
 
 from geometry_msgs.msg import Point, PoseStamped, TwistStamped, TransformStamped
 from std_msgs.msg import String
@@ -91,6 +92,8 @@ class StateEstimator(Node):
         self.declare_parameter('agent_name', 'tb24')
         self.declare_parameter('dynamic_obstacle_names', ['tb25', 'tb26'])
         self.declare_parameter('static_obstacle_names', ['box1', 'box2'])
+        self.declare_parameter('robot_visual_radius_m', 0.18)
+        self.declare_parameter('static_visual_radius_m', 0.125)
         self.declare_parameter('publish_rate_hz', 20.0)
         self.declare_parameter('max_pose_age_sec', 0.5)
         self.declare_parameter('heading_front_marker_json', '{"tb24": "tb24_c1", "tb25": "tb25_c1", "tb26": "tb26_c2"}')
@@ -109,6 +112,8 @@ class StateEstimator(Node):
         self.agent_name = str(self.get_parameter('agent_name').value)
         self.dynamic_obstacle_names = list(self.get_parameter('dynamic_obstacle_names').value)
         self.static_obstacle_names = list(self.get_parameter('static_obstacle_names').value)
+        self.robot_visual_radius = float(self.get_parameter('robot_visual_radius_m').value)
+        self.static_visual_radius = float(self.get_parameter('static_visual_radius_m').value)
         self.publish_rate_hz = float(self.get_parameter('publish_rate_hz').value)
         self.max_pose_age_sec = float(self.get_parameter('max_pose_age_sec').value)
         self.heading_front_marker = parse_json_map(self.get_parameter('heading_front_marker_json').value, 'dict')
@@ -140,16 +145,22 @@ class StateEstimator(Node):
 
         self.pose_pubs: Dict[str, rclpy.publisher.Publisher] = {}
         self.twist_pubs: Dict[str, rclpy.publisher.Publisher] = {}
+        output_qos = QoSProfile(depth=1)
         for name in self.robot_names:
-            self.pose_pubs[name] = self.create_publisher(PoseStamped, f'/arena/robot_pose/{name}', 10)
-            self.twist_pubs[name] = self.create_publisher(TwistStamped, f'/arena/robot_twist/{name}', 10)
+            self.pose_pubs[name] = self.create_publisher(PoseStamped, f'/arena/robot_pose/{name}', output_qos)
+            self.twist_pubs[name] = self.create_publisher(TwistStamped, f'/arena/robot_twist/{name}', output_qos)
 
-        self.pub_arena_info = self.create_publisher(String, '/arena/info', 10)
-        self.pub_markers = self.create_publisher(MarkerArray, '/arena/markers', 10)
+        self.pub_arena_info = self.create_publisher(String, '/arena/info', output_qos)
+        self.pub_markers = self.create_publisher(MarkerArray, '/arena/markers', output_qos)
 
         self.tf_broadcaster = TransformBroadcaster(self)
 
-        self.sub = self.create_subscription(RigidBodies, self.rigid_topic, self.rigid_cb, 10)
+        mocap_qos = QoSProfile(
+            reliability=QoSReliabilityPolicy.BEST_EFFORT,
+            durability=QoSDurabilityPolicy.VOLATILE,
+            depth=1,
+        )
+        self.sub = self.create_subscription(RigidBodies, self.rigid_topic, self.rigid_cb, mocap_qos)
         self.timer = self.create_timer(1.0 / max(self.publish_rate_hz, 1.0), self.on_timer)
         self.get_logger().info(f'state_estimator listening on {self.rigid_topic}')
 
@@ -161,6 +172,18 @@ class StateEstimator(Node):
             return -val
         return val
 
+    @staticmethod
+    def _is_center_marker(marker_name: str) -> bool:
+        name = marker_name.lower()
+        return name.endswith('_c1') or name.endswith('_c_1') or name in ('c1', 'c_1')
+
+    def center_marker(self, body: BodySnapshot) -> Optional[MarkerPoint3D]:
+        exact_names = (f'{body.name}_c1', f'{body.name}_c_1')
+        for marker_name in exact_names:
+            if marker_name in body.markers:
+                return body.markers[marker_name]
+        return next((mk for name, mk in body.markers.items() if self._is_center_marker(name)), None)
+
     def marker_to_uv(self, point: MarkerPoint3D) -> Tuple[float, float]:
         return self._coord(point, self.planar_x_axis), self._coord(point, self.planar_y_axis)
 
@@ -169,7 +192,7 @@ class StateEstimator(Node):
 
     @staticmethod
     def _pose_to_rviz(body: 'BodySnapshot') -> Tuple[float, float, float]:
-        return (body.x3, body.y3, body.z3)
+        return (body.x3, body.z3, body.y3)
 
     @staticmethod
     def _marker_to_rviz(mk: MarkerPoint3D) -> Tuple[float, float, float]:
@@ -214,8 +237,8 @@ class StateEstimator(Node):
                 ly = float(mk.translation.y)
                 lz = float(mk.translation.z)
             
-                # Use local x and z coordinate for rviz x and y, flipping x to fix mirroring
-                wx = -lx
+                # Use Motive X/Z as RViz X/Y. Do not mirror X.
+                wx = lx
                 wy = lz
                 wz = ly
             
@@ -289,13 +312,14 @@ class StateEstimator(Node):
         return 0.0
 
     def body_center_arena(self, body: BodySnapshot, arena_tf: Dict[str, object]) -> Tuple[float, float]:
+        center = self.center_marker(body)
+        if center is not None:
+            return self.world_to_arena(self.marker_to_uv(center), arena_tf)
         if body.markers:
             pts = [self.world_to_arena(self.marker_to_uv(mk), arena_tf) for mk in body.markers.values()]
             return sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
-        # Centroid fallback: rb.pose.position convention is (Motive X, Motive Z, Motive Y)
-        # i.e. position.x=MotiveX, position.y=MotiveZ(depth), position.z=MotiveY(up)
-        # Map to MarkerPoint3D fields so _coord reads the right axes:
-        pt = MarkerPoint3D(body.name, body.x3, body.y3, body.z3)
+        px, py, pz = self._pose_to_rviz(body)
+        pt = MarkerPoint3D(body.name, px, py, pz)
         uv = (
             self._coord(pt, self.planar_x_axis),
             self._coord(pt, self.planar_y_axis),
@@ -377,20 +401,36 @@ class StateEstimator(Node):
             body = self.body_cache.get(body_name)
             if body is None:
                 continue
+            is_robot = body_name in self.robot_names
+            default_radius = self.robot_visual_radius if is_robot else self.static_visual_radius
 
-            if body.markers:
+            center = self.center_marker(body)
+            if center is not None:
+                rx, ry, rz = self._marker_to_rviz(center)
+                if is_robot and body.markers:
+                    marker_positions = [self._marker_to_rviz(mk) for mk in body.markers.values()]
+                    marker_radius = max(math.hypot(p[0] - rx, p[1] - ry) for p in marker_positions)
+                    box_radius = max(marker_radius, default_radius)
+                else:
+                    box_radius = default_radius
+            elif not is_robot:
+                self.get_logger().warn(
+                    f'Static obstacle {body_name} has no c1/c_1 marker; not drawing it.',
+                    throttle_duration_sec=2.0,
+                )
+                continue
+            elif body.markers:
                 marker_positions = [self._marker_to_rviz(mk) for mk in body.markers.values()]
                 rx = sum(p[0] for p in marker_positions) / len(marker_positions)
                 ry = sum(p[1] for p in marker_positions) / len(marker_positions)
                 rz = sum(p[2] for p in marker_positions) / len(marker_positions)
-                box_radius = max(math.hypot(p[0] - rx, p[1] - ry) for p in marker_positions)
+                marker_radius = max(math.hypot(p[0] - rx, p[1] - ry) for p in marker_positions)
+                box_radius = max(marker_radius, default_radius)
             else:
                 rx, ry, rz = self._pose_to_rviz(body)
-                box_radius = 0.18
+                box_radius = default_radius
 
             cz = rz
-            is_robot = body_name in self.robot_names
-
 
             # Filled circle disk (CYLINDER) — replaces old sphere + crosshair + bounding box
             is_agent = (body_name == self.agent_name)

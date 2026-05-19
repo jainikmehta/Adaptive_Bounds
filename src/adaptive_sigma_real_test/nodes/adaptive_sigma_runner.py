@@ -1,5 +1,7 @@
+import csv
 import inspect
 import os
+import time
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -31,9 +33,11 @@ class AdaptiveSigmaRunner(Node):
         self.declare_parameter('dynamic_radius_m', 0.18)
         self.declare_parameter('goal_radius_m', 0.20)
         self.declare_parameter('safe_d_m', 0.02)
+        self.declare_parameter('nmpc_hard_collision_buffer_m', 0.005)
         self.declare_parameter('max_dynamic_obstacle_vel_mps', 0.25)
         self.declare_parameter('max_uncertainty_margin_m', 0.08)
         self.declare_parameter('predictor_output_divisor', 1.0)
+        self.declare_parameter('nmpc_use_jit', True)
         self.declare_parameter('min_linear_vel_mps', 0.0)
         self.declare_parameter('max_linear_vel_mps', 0.22)
         self.declare_parameter('max_angular_vel_radps', 1.8)
@@ -51,6 +55,10 @@ class AdaptiveSigmaRunner(Node):
         self.declare_parameter('nmpc_q_terminal_path', 60.0)
         self.declare_parameter('nmpc_q_proximity_dynamic', 2.0)
         self.declare_parameter('nmpc_q_proximity_static', 1.0)
+        self.declare_parameter('nmpc_dynamic_soft_clearance_m', 0.03)
+        self.declare_parameter('nmpc_static_soft_clearance_m', 0.05)
+        self.declare_parameter('nmpc_q_dynamic_soft_barrier', 800.0)
+        self.declare_parameter('nmpc_q_static_soft_barrier', 2500.0)
         self.declare_parameter('nmpc_r_linear', 0.02)
         self.declare_parameter('nmpc_r_angular', 0.02)
         self.declare_parameter('nmpc_q_speed_target', 0.5)
@@ -66,6 +74,10 @@ class AdaptiveSigmaRunner(Node):
         self.declare_parameter('command_governor_progress_guard_enabled', True)
         self.declare_parameter('arena_guard_margin_m', 0.04)
         self.declare_parameter('arena_recovery_linear_vel_mps', 0.05)
+        self.declare_parameter('diagnostics_log_enabled', True)
+        self.declare_parameter('diagnostics_log_dir', 'logs')
+        self.declare_parameter('command_debug_period_sec', 1.0)
+        self.declare_parameter('max_control_pose_age_sec', 0.60)
 
         self.external_stack_path = resolve_external_path(str(self.get_parameter('external_stack_path').value))
         self.model_dir = resolve_external_path(str(self.get_parameter('model_dir').value))
@@ -79,9 +91,11 @@ class AdaptiveSigmaRunner(Node):
         self.dynamic_radius = float(self.get_parameter('dynamic_radius_m').value)
         self.goal_radius = float(self.get_parameter('goal_radius_m').value)
         self.safe_d = float(self.get_parameter('safe_d_m').value)
+        self.nmpc_hard_collision_buffer = float(self.get_parameter('nmpc_hard_collision_buffer_m').value)
         self.max_dynamic_obstacle_vel = float(self.get_parameter('max_dynamic_obstacle_vel_mps').value)
         self.max_uncertainty_margin = float(self.get_parameter('max_uncertainty_margin_m').value)
         self.predictor_output_divisor = float(self.get_parameter('predictor_output_divisor').value)
+        self.nmpc_use_jit = bool(self.get_parameter('nmpc_use_jit').value)
         self.min_linear = float(self.get_parameter('min_linear_vel_mps').value)
         self.max_linear = float(self.get_parameter('max_linear_vel_mps').value)
         self.max_angular = float(self.get_parameter('max_angular_vel_radps').value)
@@ -99,6 +113,10 @@ class AdaptiveSigmaRunner(Node):
         self.nmpc_q_terminal_path = float(self.get_parameter('nmpc_q_terminal_path').value)
         self.nmpc_q_proximity_dynamic = float(self.get_parameter('nmpc_q_proximity_dynamic').value)
         self.nmpc_q_proximity_static = float(self.get_parameter('nmpc_q_proximity_static').value)
+        self.nmpc_dynamic_soft_clearance = float(self.get_parameter('nmpc_dynamic_soft_clearance_m').value)
+        self.nmpc_static_soft_clearance = float(self.get_parameter('nmpc_static_soft_clearance_m').value)
+        self.nmpc_q_dynamic_soft_barrier = float(self.get_parameter('nmpc_q_dynamic_soft_barrier').value)
+        self.nmpc_q_static_soft_barrier = float(self.get_parameter('nmpc_q_static_soft_barrier').value)
         self.nmpc_r_linear = float(self.get_parameter('nmpc_r_linear').value)
         self.nmpc_r_angular = float(self.get_parameter('nmpc_r_angular').value)
         self.nmpc_q_speed_target = float(self.get_parameter('nmpc_q_speed_target').value)
@@ -114,6 +132,10 @@ class AdaptiveSigmaRunner(Node):
         self.command_governor_progress_guard_enabled = bool(self.get_parameter('command_governor_progress_guard_enabled').value)
         self.arena_guard_margin = float(self.get_parameter('arena_guard_margin_m').value)
         self.arena_recovery_linear = float(self.get_parameter('arena_recovery_linear_vel_mps').value)
+        self.diagnostics_log_enabled = bool(self.get_parameter('diagnostics_log_enabled').value)
+        self.diagnostics_log_dir = str(self.get_parameter('diagnostics_log_dir').value)
+        self.command_debug_period = float(self.get_parameter('command_debug_period_sec').value)
+        self.max_control_pose_age = float(self.get_parameter('max_control_pose_age_sec').value)
 
         self.stack = load_stack(self.external_stack_path)
         self.const = self.stack.constants
@@ -141,6 +163,14 @@ class AdaptiveSigmaRunner(Node):
         self.prev_all_sigmas = np.array([], dtype=np.float32)
         self.prev_h_dyn_values: List[float] = []
         self.last_successful_solve = None
+        self._nmpc_warm_signature = None
+        self.diag_file = None
+        self.diag_writer = None
+        self.diag_path = None
+        self.last_diag_time = None
+        self.last_diag_robot_state = None
+        self.last_diag_goal_distance = None
+        self.last_static_signature = None
         self.path = None
         self.planner = None
         self.status = {'ready': False, 'reason': 'waiting_for_data'}
@@ -151,28 +181,34 @@ class AdaptiveSigmaRunner(Node):
             durability=QoSDurabilityPolicy.VOLATILE,
             depth=10
         )
+        sensor_qos = QoSProfile(
+            reliability=QoSReliabilityPolicy.BEST_EFFORT,
+            durability=QoSDurabilityPolicy.VOLATILE,
+            depth=1
+        )
         if self.use_stamped:
             self.cmd_pub = self.create_publisher(TwistStamped, self.cmd_vel_topic, qos)
         else:
             self.cmd_pub = self.create_publisher(Twist, self.cmd_vel_topic, qos)
         self.status_pub = self.create_publisher(String, '/runner/status', 10)
         self.debug_pub = self.create_publisher(String, '/runner/debug', 10)
+        self.command_diag_pub = self.create_publisher(String, '/runner/command_diagnostics', 10)
         self.viz_pub = self.create_publisher(String, '/runner/viz_data', 10)
 
-        self.create_subscription(String, '/arena/info', self.arena_cb, 10)
-        self.create_subscription(PoseStamped, f'/arena/robot_pose/{self.agent_name}', self.agent_pose_cb, 20)
-        self.create_subscription(TwistStamped, f'/arena/robot_twist/{self.agent_name}', self.agent_twist_cb, 20)
+        self.create_subscription(String, '/arena/info', self.arena_cb, sensor_qos)
+        self.create_subscription(PoseStamped, f'/arena/robot_pose/{self.agent_name}', self.agent_pose_cb, sensor_qos)
+        self.create_subscription(TwistStamped, f'/arena/robot_twist/{self.agent_name}', self.agent_twist_cb, sensor_qos)
         self.dynamic_pose_subs = []
         self.dynamic_twist_subs = []
         for name in self.dynamic_names:
             self.dynamic_pose_subs.append(
-                self.create_subscription(PoseStamped, f'/arena/robot_pose/{name}', lambda msg, n=name: self.dynamic_pose_cb(n, msg), 20)
+                self.create_subscription(PoseStamped, f'/arena/robot_pose/{name}', lambda msg, n=name: self.dynamic_pose_cb(n, msg), sensor_qos)
             )
             self.dynamic_twist_subs.append(
-                self.create_subscription(TwistStamped, f'/arena/robot_twist/{name}', lambda msg, n=name: self.dynamic_twist_cb(n, msg), 20)
+                self.create_subscription(TwistStamped, f'/arena/robot_twist/{name}', lambda msg, n=name: self.dynamic_twist_cb(n, msg), sensor_qos)
             )
-        self.create_subscription(String, '/arena/static_obstacles', self.static_obs_cb, 10)
-        self.create_subscription(String, '/arena/dynamic_obstacles', self.dynamic_obs_cb, 10)
+        self.create_subscription(String, '/arena/static_obstacles', self.static_obs_cb, sensor_qos)
+        self.create_subscription(String, '/arena/dynamic_obstacles', self.dynamic_obs_cb, sensor_qos)
         self.create_subscription(PoseStamped, '/episode/goal', self.goal_cb, 10)
         self.create_subscription(Bool, '/episode/active', self.active_cb, 10)
 
@@ -204,9 +240,11 @@ class AdaptiveSigmaRunner(Node):
             float(self.dynamic_radius),
             float(self.goal_radius),
             float(self.safe_d),
+            float(self.nmpc_hard_collision_buffer),
             float(self.max_dynamic_obstacle_vel),
             float(self.max_uncertainty_margin),
             float(self.predictor_output_divisor),
+            bool(self.nmpc_use_jit),
             float(self.min_linear),
             float(self.max_linear),
             float(self.max_angular),
@@ -222,6 +260,10 @@ class AdaptiveSigmaRunner(Node):
             float(self.nmpc_q_terminal_path),
             float(self.nmpc_q_proximity_dynamic),
             float(self.nmpc_q_proximity_static),
+            float(self.nmpc_dynamic_soft_clearance),
+            float(self.nmpc_static_soft_clearance),
+            float(self.nmpc_q_dynamic_soft_barrier),
+            float(self.nmpc_q_static_soft_barrier),
             float(self.nmpc_r_linear),
             float(self.nmpc_r_angular),
             float(self.nmpc_q_speed_target),
@@ -245,10 +287,12 @@ class AdaptiveSigmaRunner(Node):
         self.const.D_OBS_R = self.dynamic_radius
         self.const.GOAL_RADIUS = self.goal_radius
         self.const.D_SAFE = self.safe_d
+        self.const.HARD_COLLISION_BUFFER = self.nmpc_hard_collision_buffer
         self.const.MAX_D_OBS_VEL = self.max_dynamic_obstacle_vel
         self.const.MIN_D_OBS_VEL = 0.0
         self.const.MAX_UNCERTAINTY_MARGIN = self.max_uncertainty_margin
         self.const.PREDICTOR_OUTPUT_DIVISOR = self.predictor_output_divisor
+        self.const.NMPC_USE_JIT = self.nmpc_use_jit
         self.const.MAX_LINEAR_VEL = self.max_linear
         self.const.MIN_LINEAR_VEL = self.min_linear
         self.const.MAX_ANGULAR_VEL = self.max_angular
@@ -263,6 +307,10 @@ class AdaptiveSigmaRunner(Node):
         self.const.Q_TERMINAL_PATH = self.nmpc_q_terminal_path
         self.const.Q_PROXIMITY = self.nmpc_q_proximity_dynamic
         self.const.Q_PROXIMITY_STATIC = self.nmpc_q_proximity_static
+        self.const.DYNAMIC_SOFT_CLEARANCE = self.nmpc_dynamic_soft_clearance
+        self.const.STATIC_SOFT_CLEARANCE = self.nmpc_static_soft_clearance
+        self.const.Q_DYNAMIC_SOFT_BARRIER = self.nmpc_q_dynamic_soft_barrier
+        self.const.Q_STATIC_SOFT_BARRIER = self.nmpc_q_static_soft_barrier
         self.const.R = np.diag([self.nmpc_r_linear, self.nmpc_r_angular])
         self.const.Q_SPEED_TARGET = self.nmpc_q_speed_target
         self.const.V_TARGET = self.nmpc_target_linear_vel
@@ -348,6 +396,7 @@ class AdaptiveSigmaRunner(Node):
         self.path = None
         self.planner = None
         self.last_successful_solve = None
+        self._nmpc_warm_signature = None
         self.prev_h_dyn_values = []
         solver = getattr(self.utils_nmpc, '_solver_instance', None)
         if solver is not None:
@@ -360,12 +409,15 @@ class AdaptiveSigmaRunner(Node):
         if self.active and not was_active:
             self.get_logger().info('Episode activated — control loop will start.')
             self._first_active_logged = False
+            self._open_diagnostics_log()
         if not self.active:
             if was_active:
                 self.get_logger().info('Episode deactivated.')
+                self._close_diagnostics_log()
             self.path = None
             self.planner = None
             self.last_successful_solve = None
+            self._nmpc_warm_signature = None
 
     def _publish_zero(self):
         if self.use_stamped:
@@ -375,6 +427,158 @@ class AdaptiveSigmaRunner(Node):
         else:
             twist = Twist()
             self.cmd_pub.publish(twist)
+
+    def _open_diagnostics_log(self) -> None:
+        self.last_diag_time = None
+        self.last_diag_robot_state = None
+        self.last_diag_goal_distance = None
+        self.last_static_signature = None
+        if not self.diagnostics_log_enabled:
+            return
+        os.makedirs(self.diagnostics_log_dir, exist_ok=True)
+        stamp = time.strftime('%Y%m%d_%H%M%S')
+        self.diag_path = os.path.join(self.diagnostics_log_dir, f'runner_command_diag_{stamp}.csv')
+        self.diag_file = open(self.diag_path, 'w', newline='')
+        fieldnames = [
+            'wall_time', 'ros_time', 'dt_control_s', 'pose_age_s',
+            'x', 'y', 'yaw', 'goal_x', 'goal_y', 'goal_distance_m', 'goal_progress_m',
+            'raw_v', 'raw_w', 'cmd_v', 'cmd_w', 'governor',
+            'measured_step_m', 'expected_step_m', 'tracking_ratio',
+            'success', 'ipopt_status', 'predict_ms', 'solve_ms', 'loop_ms',
+            'n_static_total', 'n_static_interior', 'n_dynamic',
+            'static_signature_changed', 'solver_signature', 'solver_build_count',
+            'solver_last_build_ms', 'solver_last_build_used_jit',
+            'min_dyn_clearance_m', 'min_dyn_soft_clearance_m', 'min_stat_clearance_m',
+            'ref_end_x', 'ref_end_y',
+        ]
+        self.diag_writer = csv.DictWriter(self.diag_file, fieldnames=fieldnames)
+        self.diag_writer.writeheader()
+        self.diag_file.flush()
+        self.get_logger().info(f'Runner command diagnostics CSV: {self.diag_path}')
+
+    def _close_diagnostics_log(self) -> None:
+        if self.diag_file is not None:
+            self.diag_file.flush()
+            self.diag_file.close()
+        self.diag_file = None
+        self.diag_writer = None
+
+    def _pose_age_sec(self) -> float:
+        if self.agent_pose is None:
+            return float('nan')
+        stamp = self.agent_pose.header.stamp
+        stamp_sec = float(stamp.sec) + float(stamp.nanosec) * 1e-9
+        now_sec = self.get_clock().now().nanoseconds * 1e-9
+        if stamp_sec <= 0.0:
+            return float('nan')
+        return max(0.0, now_sec - stamp_sec)
+
+    def _publish_command_diagnostics(
+        self,
+        robot,
+        goal,
+        raw_v: float,
+        raw_w: float,
+        cmd_v: float,
+        cmd_w: float,
+        governor_mode: str,
+        success: bool,
+        ipopt_status: str,
+        predict_time_ms: float,
+        nmpc_solve_time_ms: float,
+        loop_time_ms: float,
+        static_obstacles,
+        dynamic_obstacles,
+        clearance_diag: dict,
+        x_ref,
+    ) -> None:
+        now_wall = time.time()
+        now_ros = self.get_clock().now().nanoseconds * 1e-9
+        dt_control = None if self.last_diag_time is None else max(now_wall - self.last_diag_time, 1e-6)
+        measured_step = None
+        expected_step = None
+        tracking_ratio = None
+        if self.last_diag_robot_state is not None:
+            measured_step = float(np.hypot(robot.state[0] - self.last_diag_robot_state[0], robot.state[1] - self.last_diag_robot_state[1]))
+        if dt_control is not None:
+            expected_step = abs(float(cmd_v)) * dt_control
+            if expected_step > 1e-4 and measured_step is not None:
+                tracking_ratio = measured_step / expected_step
+        goal_distance = float(np.linalg.norm(goal.state - robot.state[:2]))
+        goal_progress = None if self.last_diag_goal_distance is None else self.last_diag_goal_distance - goal_distance
+
+        interior_static = [obs for obs in static_obstacles if not getattr(obs, 'is_wall', False)]
+        static_signature = tuple((round(float(obs.center[0]), 3), round(float(obs.center[1]), 3), round(float(obs.radius), 3)) for obs in interior_static)
+        static_signature_changed = self.last_static_signature is not None and static_signature != self.last_static_signature
+        solver = getattr(self.utils_nmpc, '_solver_instance', None)
+        solver_signature = getattr(solver, '_last_build_signature', None)
+        solver_signature_str = str(tuple(solver_signature)) if solver_signature is not None else ''
+        diag = {
+            'wall_time': float(now_wall),
+            'ros_time': float(now_ros),
+            'dt_control_s': None if dt_control is None else float(dt_control),
+            'pose_age_s': float(self._pose_age_sec()),
+            'x': float(robot.state[0]),
+            'y': float(robot.state[1]),
+            'yaw': float(robot.state[2]),
+            'goal_x': float(goal.state[0]),
+            'goal_y': float(goal.state[1]),
+            'goal_distance_m': goal_distance,
+            'goal_progress_m': None if goal_progress is None else float(goal_progress),
+            'raw_v': float(raw_v),
+            'raw_w': float(raw_w),
+            'cmd_v': float(cmd_v),
+            'cmd_w': float(cmd_w),
+            'governor': str(governor_mode),
+            'measured_step_m': None if measured_step is None else float(measured_step),
+            'expected_step_m': None if expected_step is None else float(expected_step),
+            'tracking_ratio': None if tracking_ratio is None else float(tracking_ratio),
+            'success': bool(success),
+            'ipopt_status': str(ipopt_status),
+            'predict_ms': float(predict_time_ms),
+            'solve_ms': float(nmpc_solve_time_ms),
+            'loop_ms': float(loop_time_ms),
+            'n_static_total': int(len(static_obstacles)),
+            'n_static_interior': int(len(interior_static)),
+            'n_dynamic': int(len(dynamic_obstacles)),
+            'static_signature_changed': bool(static_signature_changed),
+            'solver_signature': solver_signature_str,
+            'solver_build_count': int(getattr(solver, '_build_count', 0)) if solver is not None else 0,
+            'solver_last_build_ms': float(getattr(solver, '_last_build_ms', 0.0)) if solver is not None else 0.0,
+            'solver_last_build_used_jit': bool(getattr(solver, '_last_build_used_jit', False)) if solver is not None else False,
+            'min_dyn_clearance_m': clearance_diag.get('min_dyn_clearance_m'),
+            'min_dyn_soft_clearance_m': clearance_diag.get('min_dyn_soft_clearance_m'),
+            'min_stat_clearance_m': clearance_diag.get('min_stat_clearance_m'),
+            'ref_end_x': float(x_ref[0, -1]) if x_ref is not None else None,
+            'ref_end_y': float(x_ref[1, -1]) if x_ref is not None else None,
+        }
+        self.command_diag_pub.publish(String(data=safe_json_dumps(diag)))
+        if self.diag_writer is not None:
+            self.diag_writer.writerow(diag)
+            if self.diag_file is not None:
+                self.diag_file.flush()
+
+        self.get_logger().info(
+            "CTRL diag: "
+            f"dt={diag['dt_control_s']}, pose_age={diag['pose_age_s']:.3f}s, "
+            f"cmd=({cmd_v:.2f},{cmd_w:.2f}), raw=({raw_v:.2f},{raw_w:.2f}), "
+            f"step={diag['measured_step_m']} exp={diag['expected_step_m']}, "
+            f"goal_dist={goal_distance:.2f}, progress={diag['goal_progress_m']}, "
+            f"stat={diag['n_static_interior']}, dyn={diag['n_dynamic']}, "
+            f"solver_sig={solver_signature_str}, build_count={diag['solver_build_count']}, "
+            f"build_ms={diag['solver_last_build_ms']:.1f}, solve_ms={nmpc_solve_time_ms:.1f}",
+            throttle_duration_sec=max(self.command_debug_period, 0.1),
+        )
+        if static_signature_changed:
+            self.get_logger().warn(
+                f'Static obstacle signature changed during episode: count={len(interior_static)}',
+                throttle_duration_sec=1.0,
+            )
+
+        self.last_diag_time = now_wall
+        self.last_diag_robot_state = robot.state.copy()
+        self.last_diag_goal_distance = goal_distance
+        self.last_static_signature = static_signature
 
     def _build_real_static_obstacles(self) -> List[RealStaticObstacle]:
         obstacles = []
@@ -476,6 +680,35 @@ class AdaptiveSigmaRunner(Node):
             raise RuntimeError(f'Unexpected nmpc_solver return length: {len(result)}')
         return u_opt, x_pred, hd, hs, warm, cost, success, ipopt_status, x_ref
 
+    def _warm_nmpc_solver_if_ready(self, debug: dict) -> bool:
+        if not self.arena or self.agent_pose is None or self.goal_msg is None:
+            return False
+        if not self.static_obs_json.get('static') and not self.dynamic_obs_json.get('dynamic'):
+            return False
+        self._ensure_agent_loaded()
+        static_obstacles = self._build_real_static_obstacles()
+        dynamic_obstacles = self._build_real_dynamic_obstacles(static_obstacles)
+        interior_static = [obs for obs in static_obstacles if not getattr(obs, 'is_wall', False)]
+        signature = (len(interior_static), len(dynamic_obstacles))
+        if self._nmpc_warm_signature == signature:
+            return False
+        solver = getattr(self.utils_nmpc, '_solver_instance', None)
+        if solver is None:
+            return False
+        warm_start = time.perf_counter()
+        solver._build(signature[0], signature[1])
+        solver._prev_lam_g = None
+        solver._prev_lam_x = None
+        self._nmpc_warm_signature = signature
+        warm_ms = (time.perf_counter() - warm_start) * 1000.0
+        debug['nmpc_warmed'] = True
+        debug['nmpc_warm_signature'] = list(signature)
+        debug['nmpc_warm_ms'] = float(warm_ms)
+        self.get_logger().info(
+            f'NMPC solver warmed before episode: static={signature[0]}, dynamic={signature[1]}, build_ms={warm_ms:.1f}'
+        )
+        return True
+
     def _compute_nmpc_clearances(self, x_pred, dynamic_obstacles, static_obstacles) -> dict:
         result = {
             'min_dyn_clearance_m': None,
@@ -491,7 +724,7 @@ class AdaptiveSigmaRunner(Node):
         min_dyn = float('inf')
         min_dyn_soft = float('inf')
         for obs in dynamic_obstacles:
-            hard_dist = float(self.const.ROBOT_RADIUS + obs.radius + self.const.D_SAFE)
+            hard_dist = float(self.const.ROBOT_RADIUS + obs.radius + getattr(self.const, 'HARD_COLLISION_BUFFER', 0.0))
             result['dynamic_hard_distances_m'].append(hard_dist)
             for k in range(1, n_steps + 1):
                 if k >= obs.predicted_path.shape[1]:
@@ -509,13 +742,20 @@ class AdaptiveSigmaRunner(Node):
                     )
                 else:
                     uncertainty_margin = 0.0
-                min_dyn_soft = min(min_dyn_soft, dist - hard_dist - uncertainty_margin)
+                min_dyn_soft = min(
+                    min_dyn_soft,
+                    dist
+                    - hard_dist
+                    - float(getattr(self.const, 'D_SAFE', 0.0))
+                    - float(getattr(self.const, 'DYNAMIC_SOFT_CLEARANCE', 0.0))
+                    - uncertainty_margin,
+                )
 
         min_stat = float('inf')
         for obs in static_obstacles:
             if getattr(obs, 'is_wall', False):
                 continue
-            hard_dist = float(self.const.ROBOT_RADIUS + obs.radius + self.const.D_SAFE)
+            hard_dist = float(self.const.ROBOT_RADIUS + obs.radius + getattr(self.const, 'HARD_COLLISION_BUFFER', 0.0))
             result['static_hard_distances_m'].append(hard_dist)
             for k in range(1, n_steps + 1):
                 rx, ry = float(x_pred[0, k]), float(x_pred[1, k])
@@ -602,13 +842,24 @@ class AdaptiveSigmaRunner(Node):
             return float(v_cmd), float(w_cmd), mode
         return guard
 
-    def _govern_cmd(self, raw_v: float, raw_w: float, robot, goal) -> tuple:
+    def _reference_heading_target(self, robot, goal, x_ref):
+        if x_ref is None or getattr(x_ref, 'shape', (0, 0))[1] <= 1:
+            return goal.state
+        lookahead = max(0.18, float(self.const.ROBOT_RADIUS) + 0.08)
+        for k in range(1, x_ref.shape[1]):
+            target = np.asarray(x_ref[:2, k], dtype=float)
+            if np.linalg.norm(target - robot.state[:2]) >= lookahead:
+                return target
+        return np.asarray(x_ref[:2, -1], dtype=float)
+
+    def _govern_cmd(self, raw_v: float, raw_w: float, robot, goal, heading_target=None) -> tuple:
         v_cmd = float(clamp(raw_v, self.min_linear, self.max_linear))
         w_cmd = float(clamp(raw_w, -self.max_angular, self.max_angular))
         if not self.command_governor_enabled:
             return v_cmd, w_cmd, 'off'
 
-        goal_bearing = float(np.arctan2(goal.state[1] - robot.state[1], goal.state[0] - robot.state[0]))
+        target = goal.state if heading_target is None else np.asarray(heading_target, dtype=float)
+        goal_bearing = float(np.arctan2(target[1] - robot.state[1], target[0] - robot.state[0]))
         heading_error = float(np.arctan2(np.sin(goal_bearing - robot.state[2]), np.cos(goal_bearing - robot.state[2])))
         reverse_heading = robot.state[2] + np.pi
         reverse_error = float(np.arctan2(np.sin(goal_bearing - reverse_heading), np.cos(goal_bearing - reverse_heading)))
@@ -660,6 +911,7 @@ class AdaptiveSigmaRunner(Node):
         debug = {'active': self.active, 'ready': False}
         try:
             if not self.active:
+                self._warm_nmpc_solver_if_ready(debug)
                 if not self.prev_stop_sent:
                     self._publish_zero()
                     self.prev_stop_sent = True
@@ -670,6 +922,22 @@ class AdaptiveSigmaRunner(Node):
             if not self.arena or self.agent_pose is None or self.goal_msg is None:
                 debug['reason'] = 'waiting_for_arena_or_pose_or_goal'
                 self.debug_pub.publish(String(data=safe_json_dumps(debug)))
+                return
+
+            pose_age = self._pose_age_sec()
+            if np.isfinite(pose_age) and pose_age > self.max_control_pose_age:
+                self._publish_zero()
+                debug.update({
+                    'reason': 'stale_agent_pose',
+                    'pose_age_s': float(pose_age),
+                    'max_control_pose_age_s': float(self.max_control_pose_age),
+                })
+                self.status_pub.publish(String(data=safe_json_dumps(debug)))
+                self.debug_pub.publish(String(data=safe_json_dumps(debug)))
+                self.get_logger().warn(
+                    f'Agent pose is stale ({pose_age:.3f}s > {self.max_control_pose_age:.3f}s); holding zero command.',
+                    throttle_duration_sec=1.0
+                )
                 return
 
             self._ensure_agent_loaded()
@@ -715,18 +983,24 @@ class AdaptiveSigmaRunner(Node):
                     sig_val = (float(action_i[0]) + 1.0) / 2.0 * (self.const.SIGMA_BOUND_UPPER - self.const.SIGMA_BOUND_LOWER) + self.const.SIGMA_BOUND_LOWER
                     sigma_actions_grid[obs_idx] = sig_val
 
+            predict_start = time.perf_counter()
             for i, obs in enumerate(dynamic_obstacles):
                 obs.predict_future_path(sigma_actions_grid[i], static_obstacles, dynamic_obstacles)
+            predict_time_ms = (time.perf_counter() - predict_start) * 1000.0
 
+            solve_start = time.perf_counter()
             u_opt, x_pred, hd, hs, warm, cost, success, ipopt_status, x_ref = self._call_nmpc(robot, dynamic_obstacles, static_obstacles)
+            nmpc_solve_time_ms = (time.perf_counter() - solve_start) * 1000.0
             clearance_diag = self._compute_nmpc_clearances(x_pred, dynamic_obstacles, static_obstacles)
             cmd = Twist() if not self.use_stamped else TwistStamped()
             raw_v = float(u_opt[0]) if u_opt is not None else 0.0
             raw_w = float(u_opt[1]) if u_opt is not None else 0.0
             governor_mode = 'inactive'
+            command_heading_target = goal.state
             if success and u_opt is not None:
                 self.last_successful_solve = warm
-                v_cmd, w_cmd, governor_mode = self._govern_cmd(raw_v, raw_w, robot, goal)
+                command_heading_target = self._reference_heading_target(robot, goal, x_ref)
+                v_cmd, w_cmd, governor_mode = self._govern_cmd(raw_v, raw_w, robot, goal, command_heading_target)
                 v_cmd, w_cmd, governor_mode = self._apply_arena_guard(v_cmd, w_cmd, governor_mode, robot)
             else:
                 recovery_cmd = self._arena_recovery_cmd(robot)
@@ -743,6 +1017,25 @@ class AdaptiveSigmaRunner(Node):
                 cmd.linear.x = v_cmd
                 cmd.angular.z = w_cmd
             self.cmd_pub.publish(cmd)
+            loop_time_ms = predict_time_ms + nmpc_solve_time_ms
+            self._publish_command_diagnostics(
+                robot,
+                goal,
+                raw_v,
+                raw_w,
+                v_cmd,
+                w_cmd,
+                governor_mode,
+                success,
+                ipopt_status,
+                predict_time_ms,
+                nmpc_solve_time_ms,
+                loop_time_ms,
+                static_obstacles,
+                dynamic_obstacles,
+                clearance_diag,
+                x_ref,
+            )
 
             if not self._first_active_logged:
                 self._first_active_logged = True
@@ -753,17 +1046,18 @@ class AdaptiveSigmaRunner(Node):
                 )
 
             goal_bearing = float(np.arctan2(goal.state[1] - robot.state[1], goal.state[0] - robot.state[0]))
-            heading_error = float(np.arctan2(np.sin(goal_bearing - robot.state[2]), np.cos(goal_bearing - robot.state[2])))
+            command_bearing = float(np.arctan2(command_heading_target[1] - robot.state[1], command_heading_target[0] - robot.state[0]))
+            heading_error = float(np.arctan2(np.sin(command_bearing - robot.state[2]), np.cos(command_bearing - robot.state[2])))
             self.get_logger().info(
                 f"NMPC cmd: success={success}, status={ipopt_status}, "
                 f"raw=({raw_v:.4f},{raw_w:.4f}), v={v_cmd:.3f}, w={w_cmd:.3f}, "
                 f"governor={governor_mode}, "
-                f"yaw={robot.state[2]:.2f}, goal_bearing={goal_bearing:.2f}, heading_error={heading_error:.2f}, "
+                f"yaw={robot.state[2]:.2f}, goal_bearing={goal_bearing:.2f}, cmd_bearing={command_bearing:.2f}, heading_error={heading_error:.2f}, "
                 f"ref_end=({x_ref[0, -1]:.2f},{x_ref[1, -1]:.2f}), "
                 f"min_dyn_clearance={clearance_diag['min_dyn_clearance_m']}, "
                 f"min_dyn_soft_clearance={clearance_diag['min_dyn_soft_clearance_m']}, "
                 f"min_stat_clearance={clearance_diag['min_stat_clearance_m']}, "
-                f"sigma_source={self.sigma_source}, cost={float(cost) if cost is not None else 0.0:.2f}",
+                f"sigma_source={self.sigma_source}, solve_ms={nmpc_solve_time_ms:.1f}, cost={float(cost) if cost is not None else 0.0:.2f}",
                 throttle_duration_sec=2.0
             )
 
@@ -784,6 +1078,9 @@ class AdaptiveSigmaRunner(Node):
                 'nmpc_success': bool(success),
                 'ipopt_status': str(ipopt_status),
                 'sigma_source': str(self.sigma_source),
+                'predict_time_ms': float(predict_time_ms),
+                'nmpc_solve_time_ms': float(nmpc_solve_time_ms),
+                'loop_time_ms': float(loop_time_ms),
                 'min_dyn_clearance_m': clearance_diag['min_dyn_clearance_m'],
                 'min_dyn_soft_clearance_m': clearance_diag['min_dyn_soft_clearance_m'],
                 'min_stat_clearance_m': clearance_diag['min_stat_clearance_m'],
@@ -794,9 +1091,11 @@ class AdaptiveSigmaRunner(Node):
                     'dynamic_radius': float(self.const.D_OBS_R),
                     'goal_radius': float(self.const.GOAL_RADIUS),
                     'safe_d': float(self.const.D_SAFE),
+                    'hard_collision_buffer': float(getattr(self.const, 'HARD_COLLISION_BUFFER', 0.0)),
                     'max_dynamic_obstacle_vel': float(self.const.MAX_D_OBS_VEL),
                     'max_uncertainty_margin': float(getattr(self.const, 'MAX_UNCERTAINTY_MARGIN', 0.08)),
                     'predictor_output_divisor': float(getattr(self.const, 'PREDICTOR_OUTPUT_DIVISOR', 1.0)),
+                    'nmpc_use_jit': bool(getattr(self.const, 'NMPC_USE_JIT', True)),
                     'min_linear_vel': float(self.const.MIN_LINEAR_VEL),
                     'max_linear_vel': float(self.const.MAX_LINEAR_VEL),
                     'max_angular_vel': float(self.const.MAX_ANGULAR_VEL),
@@ -814,6 +1113,10 @@ class AdaptiveSigmaRunner(Node):
                     'nmpc_q_terminal_path': float(self.nmpc_q_terminal_path),
                     'nmpc_q_proximity_dynamic': float(self.nmpc_q_proximity_dynamic),
                     'nmpc_q_proximity_static': float(self.nmpc_q_proximity_static),
+                    'nmpc_dynamic_soft_clearance': float(self.nmpc_dynamic_soft_clearance),
+                    'nmpc_static_soft_clearance': float(self.nmpc_static_soft_clearance),
+                    'nmpc_q_dynamic_soft_barrier': float(self.nmpc_q_dynamic_soft_barrier),
+                    'nmpc_q_static_soft_barrier': float(self.nmpc_q_static_soft_barrier),
                     'nmpc_q_speed_target': float(self.nmpc_q_speed_target),
                     'nmpc_target_linear_vel': float(self.nmpc_target_linear_vel),
                     'command_governor_enabled': bool(self.command_governor_enabled),
@@ -873,6 +1176,9 @@ class AdaptiveSigmaRunner(Node):
                 'sigmas_first_step': [float(v) for v in self.prev_all_sigmas.tolist()],
                 'sigma_source': str(self.sigma_source),
                 'predictor_output_divisor': float(getattr(self.const, 'PREDICTOR_OUTPUT_DIVISOR', 1.0)),
+                'predict_time_ms': float(predict_time_ms),
+                'nmpc_solve_time_ms': float(nmpc_solve_time_ms),
+                'loop_time_ms': float(loop_time_ms),
                 'min_dyn_clearance_m': clearance_diag['min_dyn_clearance_m'],
                 'min_dyn_soft_clearance_m': clearance_diag['min_dyn_soft_clearance_m'],
                 'min_stat_clearance_m': clearance_diag['min_stat_clearance_m'],

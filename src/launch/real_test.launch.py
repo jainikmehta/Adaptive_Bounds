@@ -1,14 +1,19 @@
 from launch import LaunchDescription
 from launch_ros.actions import Node
-from launch.actions import SetEnvironmentVariable, ExecuteProcess, TimerAction
+from launch.actions import DeclareLaunchArgument, SetEnvironmentVariable, ExecuteProcess, TimerAction
+from launch.conditions import IfCondition
+from launch.substitutions import LaunchConfiguration
 from ament_index_python.packages import get_package_share_directory
 import os
+import time
 
 
 def generate_launch_description():
     pkg_share = get_package_share_directory("adaptive_sigma_real_test")
     config_file = os.path.join(pkg_share, "config", "real_test_params.yaml")
     rviz_config = os.path.join(pkg_share, "config", "real_test.rviz")
+    workspace_root = os.path.expanduser("~/Documents/adaptive_bounds")
+    bag_dir = os.path.join(workspace_root, "logs", f"debug_bag_{time.strftime('%Y%m%d_%H%M%S')}")
 
     # Path to custom FastDDS profile that increases UDP/SHM buffer sizes.
     # This prevents "sequence size exceeds remaining buffer" errors caused by
@@ -35,12 +40,37 @@ def generate_launch_description():
         output='screen'
     )
 
+    debug_bag = ExecuteProcess(
+        cmd=[
+            'ros2', 'bag', 'record',
+            '-o', bag_dir,
+            '/runner/status',
+            '/runner/debug',
+            '/runner/command_diagnostics',
+            '/runner/viz_data',
+            '/tb25/cmd_vel',
+            '/arena/robot_pose/tb25',
+            '/arena/robot_twist/tb25',
+            '/arena/static_obstacles',
+            '/arena/dynamic_obstacles',
+            '/episode/active',
+            '/episode/goal',
+        ],
+        output='screen',
+        condition=IfCondition(LaunchConfiguration('record_debug_bag')),
+    )
 
 
     return LaunchDescription(
         env_actions
         + [
+            DeclareLaunchArgument(
+                'record_debug_bag',
+                default_value='false',
+                description='Record lightweight runner/debug topics to logs/debug_bag_*.',
+            ),
             mocap_launch,
+            debug_bag,
             Node(
                 package="adaptive_sigma_real_test",
                 executable="state_estimator",

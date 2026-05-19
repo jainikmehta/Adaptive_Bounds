@@ -6,6 +6,7 @@ import os
 # --- System Settings ---
 LOGGING_ENABLED = False
 HEADLESS_MODE = False
+NMPC_USE_JIT = True
 # Options: 'LSTM', 'LSTM_ENSEMBLE'
 PREDICTION_METHOD = 'LSTM_ENSEMBLE' 
 
@@ -54,8 +55,13 @@ ROBOT_POS_NOISE_STD = 0.1 # meters
 Q_path = np.diag([2.0, 2.0]) # Weight for path tracking error
 R = np.diag([0.1, 0.1]) # Weight for control inputs [v, w]
 D_SAFE = 0.25
+HARD_COLLISION_BUFFER = 0.0
 Q_PROXIMITY = 500.0 # Weight for repulsive proximity cost to dynamic obstacles
 Q_PROXIMITY_STATIC = 200.0 # Weight for repulsive proximity cost to static obstacles
+STATIC_SOFT_CLEARANCE = 0.0 # Extra soft buffer outside hard static CBF
+DYNAMIC_SOFT_CLEARANCE = 0.0 # Extra soft buffer outside hard dynamic CBF
+Q_STATIC_SOFT_BARRIER = 0.0 # Soft penalty weight for entering preferred static buffer
+Q_DYNAMIC_SOFT_BARRIER = 0.0 # Soft penalty weight for entering preferred dynamic buffer
 STATIC_RECOVERY_THRESHOLD = 2.0 # Distance threshold to trigger recovery trajectory seeding
 
 # --- Environment Parameters ---

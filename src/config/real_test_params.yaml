@@ -11,23 +11,26 @@ state_estimator:
     arena_x_axis: [0.9999950, -0.0031592]
     arena_y_axis: [0.0031592, 0.9999950]
 
-    robot_body_names: ["tb24", "tb25", "tb26"]
-    agent_name: "tb26"
-    dynamic_obstacle_names: ["tb25", "tb24"]
-    static_obstacle_names: ["box1", "box2"]
+    robot_names: ["tb24", "tb25", "tb26", "tb27"]
+    agent_name: "tb25"
+    dynamic_obstacle_names: ["tb24", "tb26", "tb27"]
+    static_obstacle_names: ["box1", "box2", "box3", "box4"]
 
     planar_x_axis: "x"
     planar_y_axis: "y"
     vertical_axis: "z"
-    invert_planar_x: false   # Negate OptiTrack X — matches calibration _to_rviz (rx=-x)
+    invert_planar_x: false
     invert_planar_y: false    # Keep OptiTrack Z as-is — matches calibration _to_rviz (ry=+z)
 
     publish_rate_hz: 20.0
     max_pose_age_sec: 1.5
     debug_log_every_n: 50
 
-    heading_front_marker_json: "{\"tb24\":\"tb24_f1\",\"tb25\":\"tb25_f1\",\"tb26\":\"tb26_f1\"}"
-    heading_rear_markers_json: "{\"tb24\":[\"tb24_r1\",\"tb24_r2\"],\"tb25\":[\"tb25_r1\",\"tb25_r2\"],\"tb26\":[\"tb26_r1\",\"tb26_r2\"]}"
+    robot_visual_radius_m: 0.17
+    static_visual_radius_m: 0.125
+
+    heading_front_marker_json: "{\"tb24\":\"tb24_f1\",\"tb25\":\"tb25_f1\",\"tb26\":\"tb26_f1\",\"tb27\":\"tb27_f1\"}"
+    heading_rear_markers_json: "{\"tb24\":[\"tb24_r1\",\"tb24_r2\"],\"tb25\":[\"tb25_r1\",\"tb25_r2\"],\"tb26\":[\"tb26_r1\",\"tb26_r2\"],\"tb27\":[\"tb27_r1\",\"tb27_r2\"]}"
 
 obstacle_manager:
   ros__parameters:
@@ -40,20 +43,22 @@ obstacle_manager:
     
     pred_method: "LSTM_ENSEMBLE"
 
-    static_obstacle_names: ["box1", "box2"]
-    dynamic_obstacle_names: ["tb25", "tb24"]
+    static_obstacle_names: ["box1", "box2", "box3", "box4"]
+    dynamic_obstacle_names: ["tb24", "tb26", "tb27"]
 
     agent_radius_m: 0.17
     dynamic_radius_buffer_m: 0.0
     static_radius_buffer_m: 0.0
     dynamic_radius_override_m: 0.17
-    static_radius_override_m: 0.0
+    static_radius_override_m: 0.125
 
     publish_rate_hz: 20.0
     max_pose_age_sec: 1.5
+    hold_last_static_obstacles: true
+    static_hold_timeout_sec: 300.0
 
-    heading_front_marker_json: "{\"tb24\":\"tb24_f1\",\"tb25\":\"tb25_f1\",\"tb26\":\"tb26_f1\"}"
-    heading_rear_markers_json: "{\"tb24\":[\"tb24_r1\",\"tb24_r2\"],\"tb25\":[\"tb25_r1\",\"tb25_r2\"],\"tb26\":[\"tb26_r1\",\"tb26_r2\"]}"
+    heading_front_marker_json: "{\"tb24\":\"tb24_f1\",\"tb25\":\"tb25_f1\",\"tb26\":\"tb26_f1\",\"tb27\":\"tb27_f1\"}"
+    heading_rear_markers_json: "{\"tb24\":[\"tb24_r1\",\"tb24_r2\"],\"tb25\":[\"tb25_r1\",\"tb25_r2\"],\"tb26\":[\"tb26_r1\",\"tb26_r2\"],\"tb27\":[\"tb27_r1\",\"tb27_r2\"]}"
 
 goal_server:
   ros__parameters:
@@ -67,8 +72,9 @@ episode_manager:
     static_obstacles_topic: "/arena/static_obstacles"
     dynamic_obstacles_topic: "/arena/dynamic_obstacles"
 
-    agent_name: "tb26"
-    dynamic_obstacle_names: ["tb25", "tb24"]
+    agent_name: "tb25"
+    dynamic_obstacle_names: ["tb24", "tb26", "tb27"]
+    agent_radius_m: 0.17
     goal_tolerance_m: 0.10
     episode_timeout_sec: 120.0
     log_dir: "/home/jainik/Documents/adaptive_bounds/logs"
@@ -89,6 +95,7 @@ episode_manager:
     motion_check_warn_only_on_fail: false
     start_separation_if_unsafe: true
     start_separation_extra_margin_m: 0.08
+    start_separation_static_extra_margin_m: 0.0
     start_separation_timeout_sec: 30.0
     start_separation_linear_vel_mps: 0.06
     start_separation_angular_vel_radps: 0.70
@@ -113,9 +120,9 @@ adaptive_sigma_runner:
     static_obstacles_topic: "/arena/static_obstacles"
     dynamic_obstacles_topic: "/arena/dynamic_obstacles"
     goal_topic: "/episode/goal"
-    agent_pose_topic: "/arena/robot_pose/tb26"
+    agent_pose_topic: "/arena/robot_pose/tb25"
 
-    cmd_vel_topic: "/tb26/cmd_vel"
+    cmd_vel_topic: "/tb25/cmd_vel"
     control_rate_hz: 10.0
 
     external_stack_path: "/home/jainik/Documents/adaptive_bounds/src/external/adaptive_sigma"
@@ -124,19 +131,21 @@ adaptive_sigma_runner:
 
     pred_method: "LSTM_ENSEMBLE"
 
-    agent_name: "tb26"
-    dynamic_obstacle_names: ["tb25", "tb24"]
+    agent_name: "tb25"
+    dynamic_obstacle_names: ["tb24", "tb26", "tb27"]
 
     agent_radius_m: 0.17
     nmpc_robot_radius_m: 0.17
     dynamic_radius_m: 0.17
     goal_radius_m: 0.20
     safe_d_m: 0.03
+    nmpc_hard_collision_buffer_m: 0.02
     max_dynamic_obstacle_vel_mps: 0.15
     max_uncertainty_margin_m: 0.0
     predictor_output_divisor: 6.0
+    nmpc_use_jit: false
 
-    min_linear_vel_mps: -0.15
+    min_linear_vel_mps: 0.0
     max_linear_vel_mps: 0.15
     max_angular_vel_radps: 1.2
 
@@ -149,21 +158,29 @@ adaptive_sigma_runner:
     nmpc_q_terminal_path: 60.0
     nmpc_q_proximity_dynamic: 2.0
     nmpc_q_proximity_static: 1.0
+    nmpc_dynamic_soft_clearance_m: 0.03
+    nmpc_static_soft_clearance_m: 0.08
+    nmpc_q_dynamic_soft_barrier: 800.0
+    nmpc_q_static_soft_barrier: 5000.0
     nmpc_r_linear: 0.02
     nmpc_r_angular: 0.02
     nmpc_q_speed_target: 0.5
     nmpc_target_linear_vel_mps: 0.08
     command_governor_enabled: true
-    command_governor_turn_gain: 0.9
+    command_governor_turn_gain: 0.65
     command_governor_reverse_turn_gain: 0.7
     command_governor_reverse_angular_limit_radps: 0.45
-    command_governor_forward_angular_limit_radps: 0.85
+    command_governor_forward_angular_limit_radps: 0.65
     command_governor_large_heading_error_rad: 1.10
     command_governor_slow_heading_error_rad: 0.45
     command_governor_slow_linear_vel_mps: 0.06
     command_governor_progress_guard_enabled: true
     arena_guard_margin_m: 0.04
     arena_recovery_linear_vel_mps: 0.05
+    diagnostics_log_enabled: true
+    diagnostics_log_dir: "/home/jainik/Documents/adaptive_bounds/logs"
+    command_debug_period_sec: 1.0
+    max_control_pose_age_sec: 0.60
 
     sigma_lower: 0.1
     sigma_upper: 0.5

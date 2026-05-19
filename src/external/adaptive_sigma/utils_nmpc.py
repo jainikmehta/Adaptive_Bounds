@@ -38,9 +38,15 @@ class NMPCSolverCached:
         self._prev_lam_g = None
         self._prev_lam_x = None
         self._jit_available = self._check_jit()
+        self._last_build_signature = None
+        self._last_build_ms = 0.0
+        self._last_build_used_jit = False
+        self._build_count = 0
 
     def _build(self, n_static, n_dynamic):
         """Build the parametric NLP once for a given obstacle configuration."""
+        import time
+        build_start = time.perf_counter()
         n_states = self._n_states
         n_controls = self._n_controls
         N = const.N
@@ -142,12 +148,15 @@ class NMPCSolverCached:
         # Simple distance-based CBF: h = dist² - min_dist² >= 0.
         # Keep this in the same geometry as the real episode collision checks.
         h_values_stat_expr = []
+        hard_collision_buffer = float(getattr(const, 'HARD_COLLISION_BUFFER', 0.0))
+        static_soft_clearance = float(getattr(const, 'STATIC_SOFT_CLEARANCE', 0.0))
+        q_static_soft_barrier = float(getattr(const, 'Q_STATIC_SOFT_BARRIER', 0.0))
         for s_idx in range(n_static):
             obs_p = p_stat[s_idx]  # [cx, cy, radius]
             cx, cy, r_stat = obs_p[0], obs_p[1], obs_p[2]
             for k in range(N):
                 rx, ry = X[0, k+1], X[1, k+1]
-                min_dist_stat = const.ROBOT_RADIUS + r_stat + const.D_SAFE
+                min_dist_stat = const.ROBOT_RADIUS + r_stat + hard_collision_buffer
                 dist_sq_stat = (rx - cx)**2 + (ry - cy)**2
                 h_s = dist_sq_stat - min_dist_stat**2
                 g.append(h_s)
@@ -156,12 +165,18 @@ class NMPCSolverCached:
                 h_values_stat_expr.append(h_s)
                 # Penalize static safety violation to guide IPOPT away from the boundary.
                 cost += 1000.0 * ca.if_else(h_s < 0, h_s**2, 0)
+                if static_soft_clearance > 0.0 and q_static_soft_barrier > 0.0:
+                    soft_min_dist_stat = min_dist_stat + const.D_SAFE + static_soft_clearance
+                    h_s_soft = dist_sq_stat - soft_min_dist_stat**2
+                    cost += q_static_soft_barrier * ca.if_else(h_s_soft < 0, h_s_soft**2, 0)
 
         # === Dynamic CBF ===
-        # Hard layer: physical robot + obstacle + safe distance, with no relaxation.
-        # Soft layer: predictor uncertainty adds cost pressure but is not a hard
-        # constraint, so entering a predicted-path ring cannot freeze the robot by itself.
+        # Hard layer: physical robot + obstacle only, with a tiny configurable
+        # buffer. D_SAFE and predictor uncertainty are soft costs so a small
+        # buffer violation cannot make the whole problem unrecoverable.
         h_values_dyn_expr = []
+        dynamic_soft_clearance = float(getattr(const, 'DYNAMIC_SOFT_CLEARANCE', 0.0))
+        q_dynamic_soft_barrier = float(getattr(const, 'Q_DYNAMIC_SOFT_BARRIER', 0.0))
         for d_idx in range(n_dynamic):
             for k in range(N):
                 rx, ry = X[0, k+1], X[1, k+1]
@@ -175,7 +190,7 @@ class NMPCSolverCached:
                 radius = p_dyn_radii[d_idx]
 
                 # Hard physical CBF.
-                hard_min_dist = const.ROBOT_RADIUS + radius + const.D_SAFE
+                hard_min_dist = const.ROBOT_RADIUS + radius + hard_collision_buffer
                 dist_sq = (rx - ox)**2 + (ry - oy)**2
                 h = dist_sq - hard_min_dist**2
 
@@ -188,17 +203,18 @@ class NMPCSolverCached:
                 margin = sigma_val * ca.sqrt(cov_trace + 1e-6)
                 max_uncertainty_margin = float(getattr(const, 'MAX_UNCERTAINTY_MARGIN', 0.5))
                 margin = ca.if_else(margin > max_uncertainty_margin, max_uncertainty_margin, margin)
-                soft_min_dist = hard_min_dist + margin
+                soft_min_dist = hard_min_dist + const.D_SAFE + margin + dynamic_soft_clearance
                 h_soft = dist_sq - soft_min_dist**2
 
                 # Penalize physical violations strongly and uncertainty-ring entries softly.
                 cost += 1000.0 * ca.if_else(h < 0, h**2, 0)
-                cost += 50.0 * ca.if_else(h_soft < 0, h_soft**2, 0)
+                soft_weight = 50.0 + q_dynamic_soft_barrier
+                cost += soft_weight * ca.if_else(h_soft < 0, h_soft**2, 0)
 
         # === Bounds ===
         # Wall avoidance: tighten state bounds to keep the robot body + safety margin
         # inside the arena. This matches the collision model in check_collision().
-        wall_margin = const.ROBOT_RADIUS + const.D_SAFE
+        wall_margin = const.ROBOT_RADIUS + hard_collision_buffer
         lbx = []
         ubx = []
         for k in range(N + 1):
@@ -245,7 +261,8 @@ class NMPCSolverCached:
         }
 
         # JIT compilation: compiles NLP functions to native code via GCC
-        if self._jit_available:
+        use_jit = bool(self._jit_available and getattr(const, 'NMPC_USE_JIT', True))
+        if use_jit:
             opts['jit'] = True
             opts['compiler'] = 'shell'
             opts['jit_options'] = {'flags': ['-O2'], 'verbose': False}
@@ -275,9 +292,13 @@ class NMPCSolverCached:
         else:
             self._h_stat_fun = None
 
-        jit_label = 'JIT' if self._jit_available else 'interpreted'
+        self._last_build_signature = (int(n_static), int(n_dynamic))
+        self._last_build_ms = (time.perf_counter() - build_start) * 1000.0
+        self._last_build_used_jit = use_jit
+        self._build_count += 1
+        jit_label = 'JIT' if use_jit else 'interpreted'
         print(f"NMPC solver built ({jit_label}): {n_static} static, {n_dynamic} dynamic, "
-              f"{n_p} params, {len(lbg)} constraints")
+              f"{n_p} params, {len(lbg)} constraints, build_ms={self._last_build_ms:.1f}")
 
     def _pack_params(self, robot_state, x_ref, dynamic_obstacles, static_obstacles):
         """Pack all time-varying data into a flat parameter vector."""

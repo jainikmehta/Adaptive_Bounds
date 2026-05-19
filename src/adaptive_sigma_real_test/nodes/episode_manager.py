@@ -44,6 +44,7 @@ class EpisodeManager(Node):
         self.declare_parameter('motion_check_warn_only_on_fail', False)
         self.declare_parameter('start_separation_if_unsafe', True)
         self.declare_parameter('start_separation_extra_margin_m', 0.08)
+        self.declare_parameter('start_separation_static_extra_margin_m', 0.0)
         self.declare_parameter('start_separation_timeout_sec', 30.0)
         self.declare_parameter('start_separation_linear_vel_mps', 0.06)
         self.declare_parameter('start_separation_angular_vel_radps', 0.70)
@@ -86,6 +87,7 @@ class EpisodeManager(Node):
         self.motion_check_warn_only_on_fail = bool(self.get_parameter('motion_check_warn_only_on_fail').value)
         self.start_separation_if_unsafe = bool(self.get_parameter('start_separation_if_unsafe').value)
         self.start_separation_extra_margin = float(self.get_parameter('start_separation_extra_margin_m').value)
+        self.start_separation_static_extra_margin = float(self.get_parameter('start_separation_static_extra_margin_m').value)
         self.start_separation_timeout = float(self.get_parameter('start_separation_timeout_sec').value)
         self.start_separation_linear_vel = float(self.get_parameter('start_separation_linear_vel_mps').value)
         self.start_separation_angular_vel = float(self.get_parameter('start_separation_angular_vel_radps').value)
@@ -297,7 +299,9 @@ class EpisodeManager(Node):
         base_margin = self.collision_margin if self.agent_name in (a, b) else self.dynamic_obstacle_collision_margin
         return self.robot_radius(a) + self.robot_radius(b) + base_margin + extra_margin
 
-    def current_start_safety_blockers(self, extra_margin: float = 0.0) -> List[dict]:
+    def current_start_safety_blockers(self, extra_margin: float = 0.0, static_extra_margin: Optional[float] = None) -> List[dict]:
+        if static_extra_margin is None:
+            static_extra_margin = extra_margin
         blockers = []
         names = [name for name in self.motion_check_names if self.robot_pose_xy_yaw(name) is not None]
 
@@ -323,7 +327,7 @@ class EpisodeManager(Node):
             margin = self.collision_margin if name == self.agent_name else self.dynamic_obstacle_collision_margin
             for obs in self.obstacles.get('static', []):
                 d = point_distance((x, y), (obs['x'], obs['y']))
-                threshold = float(obs['radius']) + radius + margin + extra_margin
+                threshold = float(obs['radius']) + radius + margin + static_extra_margin
                 if d <= threshold:
                     blockers.append({
                         'type': 'static',
@@ -449,7 +453,10 @@ class EpisodeManager(Node):
     def on_start_separation_timer(self) -> None:
         if not self.start_separation_active:
             return
-        blockers = self.current_start_safety_blockers(self.start_separation_extra_margin)
+        blockers = self.current_start_safety_blockers(
+            self.start_separation_extra_margin,
+            self.start_separation_static_extra_margin,
+        )
         now = time.time()
         if not blockers:
             self.send_zero_all_motion_check_robots()
@@ -486,7 +493,10 @@ class EpisodeManager(Node):
             self.get_logger().info(f'Start separation active: {blocker_text}')
 
     def start_episode(self, msg: PoseStamped) -> None:
-        blockers = self.current_start_safety_blockers(self.start_separation_extra_margin)
+        blockers = self.current_start_safety_blockers(
+            self.start_separation_extra_margin,
+            self.start_separation_static_extra_margin,
+        )
         if blockers:
             if self.start_separation_if_unsafe:
                 self.begin_start_separation(msg, blockers)

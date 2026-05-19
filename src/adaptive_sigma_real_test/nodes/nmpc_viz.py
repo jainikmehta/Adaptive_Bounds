@@ -175,6 +175,9 @@ class NmpcViz(Node):
         constraints = data.get('constraints', {}) if data else {}
         robot_radius = float(data.get('robot_radius', constraints.get('robot_radius', 0.18))) if data else 0.18
         d_safe = float(data.get('d_safe', constraints.get('safe_d', 0.10))) if data else 0.10
+        hard_collision_buffer = float(constraints.get('hard_collision_buffer', 0.0))
+        static_soft_clearance = float(constraints.get('nmpc_static_soft_clearance', 0.0))
+        dynamic_soft_clearance = float(constraints.get('nmpc_dynamic_soft_clearance', 0.0))
         max_uncertainty_margin = float(constraints.get('max_uncertainty_margin', 0.08))
         sigma_source = str(data.get('sigma_source', constraints.get('sigma_source', 'rl')))
 
@@ -259,8 +262,12 @@ class NmpcViz(Node):
         for i, obs in enumerate(data.get('static', [])):
             ox = float(obs.get('x', 0.0))
             oy = float(obs.get('y', 0.0))
-            radius = float(obs.get('radius', 0.0)) + robot_radius + d_safe
-            ma.markers.append(_make_dotted_circle(ox, oy, z_plane + 0.004, radius, f'static_hard_cbf_{i}', mid, now, 1.0, 0.95, 0.25, 0.85, 0.012))
+            hard_radius = float(obs.get('radius', 0.0)) + robot_radius + hard_collision_buffer
+            soft_radius = hard_radius + d_safe + static_soft_clearance
+            ma.markers.append(_make_dotted_circle(ox, oy, z_plane + 0.004, hard_radius, f'static_hard_cbf_{i}', mid, now, 1.0, 0.95, 0.25, 0.85, 0.012))
+            mid += 1
+            if soft_radius > hard_radius + 1e-4:
+                ma.markers.append(_make_dotted_circle(ox, oy, z_plane + 0.006, soft_radius, f'static_soft_buffer_{i}', mid, now, 1.0, 0.95, 0.25, 0.28, 0.006, 0.55))
             mid += 1
 
         sigma_bounds = data.get('sigma_bounds', data.get('rl_sigmas', {}))
@@ -286,8 +293,8 @@ class NmpcViz(Node):
                 cov = max(float(covs[k]), 0.0)
                 sigma = float(sigmas[k])
                 uncertainty_margin = min(max(sigma * math.sqrt(cov + 1e-6), 0.0), max_uncertainty_margin)
-                hard_radius = dyn_radius + robot_radius + d_safe
-                soft_radius = hard_radius + uncertainty_margin
+                hard_radius = dyn_radius + robot_radius + hard_collision_buffer
+                soft_radius = hard_radius + d_safe + dynamic_soft_clearance + uncertainty_margin
                 fade = 1.0 - (k / max(ring_count - 1, 1))
                 hard_alpha = 0.28 + 0.50 * fade
                 soft_alpha = 0.10 + 0.25 * fade
@@ -295,7 +302,7 @@ class NmpcViz(Node):
                 soft_width = 0.008 if k == 0 else 0.005
                 ma.markers.append(_make_dotted_circle(px, py, z_plane + 0.006, hard_radius, f'dynamic_hard_cbf_{i}', mid, now, color[0], color[1], color[2], hard_alpha, hard_width))
                 mid += 1
-                if uncertainty_margin > 1e-4:
+                if soft_radius > hard_radius + 1e-4:
                     ma.markers.append(_make_dotted_circle(px, py, z_plane + 0.008, soft_radius, f'dynamic_soft_uncertainty_{i}', mid, now, color[0], color[1], color[2], soft_alpha, soft_width, 0.55))
                     mid += 1
 
